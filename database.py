@@ -1,5 +1,7 @@
+import math
 import os
 import sqlite3
+from datetime import datetime, timedelta
 
 from werkzeug.security import generate_password_hash, check_password_hash
 
@@ -91,7 +93,10 @@ def init_db():
             matricula TEXT NOT NULL REFERENCES users(matricula),
             status    TEXT NOT NULL,
             total     INTEGER NOT NULL,
-            notes     TEXT
+            notes     TEXT,
+            created_at  TEXT,
+            making_time INTEGER,
+            skip_queue  INTEGER NOT NULL DEFAULT 0 CHECK (skip_queue IN (0, 1))
         );
 
         CREATE TABLE IF NOT EXISTS order_details (
@@ -111,10 +116,18 @@ def init_db():
         );
     """)
 
-    # Databases created before the overall order note existed get the new column
+    # Databases created before these columns existed get them added.
+    # Old orders keep created_at / making_time empty (NULL).
     order_columns = [row["name"] for row in conn.execute("PRAGMA table_info(orders)")]
-    if "notes" not in order_columns:
-        conn.execute("ALTER TABLE orders ADD COLUMN notes TEXT")
+    new_columns = {
+        "notes": "TEXT",
+        "created_at": "TEXT",
+        "making_time": "INTEGER",
+        "skip_queue": "INTEGER NOT NULL DEFAULT 0 CHECK (skip_queue IN (0, 1))",
+    }
+    for name, definition in new_columns.items():
+        if name not in order_columns:
+            conn.execute("ALTER TABLE orders ADD COLUMN " + name + " " + definition)
 
     if conn.execute("SELECT COUNT(*) FROM category").fetchone()[0] == 0:
         conn.executemany("INSERT INTO category (category_name) VALUES (?)",
@@ -295,9 +308,10 @@ def create_order(username, notes, items):
 
         lines = []  # (product_id, unit_price, quantity, [(option_id, quantity), ...])
         total = 0
+        making_time = 0  # minutes, same sum the app shows: making_time × quantity
         for item in items:
             product = conn.execute(
-                "SELECT product_name, price, status FROM product WHERE product_id = ?",
+                "SELECT product_name, price, making_time, status FROM product WHERE product_id = ?",
                 (item["id"],)).fetchone()
             if product is None:
                 raise OrderError(400, "Uno de los productos no existe")
@@ -336,13 +350,16 @@ def create_order(username, notes, items):
 
             lines.append((item["id"], unit_price, item["quantity"], chosen))
             total += unit_price * item["quantity"]
+            making_time += product["making_time"] * item["quantity"]
 
         if user["balance"] < total:
             raise OrderError(409, "Saldo insuficiente")
 
+        created_at = datetime.now().isoformat(timespec="seconds")
         cur = conn.execute(
-            "INSERT INTO orders (matricula, status, total, notes) VALUES (?, ?, ?, ?)",
-            (user["matricula"], ORDER_PENDING, total, notes))
+            """INSERT INTO orders (matricula, status, total, notes, created_at, making_time)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (user["matricula"], ORDER_PENDING, total, notes, created_at, making_time))
         order_id = cur.lastrowid
         for product_id, unit_price, quantity, chosen in lines:
             cur = conn.execute(
@@ -441,3 +458,117 @@ def set_order_status(order_id, new_status):
         raise
     finally:
         conn.close()
+
+
+# ---------- Queue / pickup time ----------
+
+def _ready_times(conn):
+    """Estimates when every pending order will be ready, recalculated on each call.
+
+    One employee makes the pending orders one after another, in the order they came in.
+    An order starts when it was placed or when the work ahead of it is finished,
+    whichever is later, so only the time *left* on earlier orders counts as queue.
+    Done/discarded orders leave the queue, so later orders move up.
+
+    A skip_queue order ignores the queue (ready = created_at + its own making time),
+    but its making time still adds to the work that orders placed after it wait for.
+
+    Returns {order_id: (ready_at datetime, queue_minutes)}.
+    Orders without created_at (placed before it existed) are left out.
+    """
+    rows = conn.execute(
+        """SELECT order_id, created_at, making_time, skip_queue FROM orders
+           WHERE status = ? AND created_at IS NOT NULL
+           ORDER BY order_id""",
+        (ORDER_PENDING,)).fetchall()
+
+    result = {}
+    work_end = None  # when the employee finishes everything placed so far
+    for r in rows:
+        created = datetime.fromisoformat(r["created_at"])
+        making = timedelta(minutes=r["making_time"] or 0)
+        start = created if work_end is None else max(created, work_end)
+        work_end = start + making
+        if r["skip_queue"]:
+            result[r["order_id"]] = (created + making, 0)
+        else:
+            queue_minutes = math.ceil((start - created).total_seconds() / 60)
+            result[r["order_id"]] = (work_end, queue_minutes)
+    return result
+
+
+def skip_queue(order_id):
+    """Skip the line: the order's pickup time becomes created_at + its own making time.
+
+    Not used by any route yet. Returns False if the order doesn't exist or isn't pending.
+    """
+    conn = get_connection()
+    cur = conn.execute("UPDATE orders SET skip_queue = 1 WHERE order_id = ? AND status = ?",
+                       (order_id, ORDER_PENDING))
+    conn.commit()
+    conn.close()
+    return cur.rowcount > 0
+
+
+# ---------- API: a user's balance and orders ----------
+
+def get_user_orders(username):
+    """Balance and every order of a user (any status), newest first.
+
+    Returns None if the username doesn't exist.
+    ready_at / queue_time only exist for pending orders; they are None otherwise.
+    """
+    conn = get_connection()
+    user = conn.execute("SELECT matricula, balance FROM users WHERE username = ?",
+                        (username,)).fetchone()
+    if user is None:
+        conn.close()
+        return None
+
+    ready_times = _ready_times(conn)
+    orders = conn.execute(
+        """SELECT order_id, status, total, notes, created_at, making_time, skip_queue
+           FROM orders WHERE matricula = ? ORDER BY order_id DESC""",
+        (user["matricula"],)).fetchall()
+
+    result = []
+    for o in orders:
+        details = conn.execute(
+            """SELECT d.order_detail_id, d.product_id, d.unit_price, d.quantity, p.product_name
+               FROM order_details d JOIN product p ON p.product_id = d.product_id
+               WHERE d.order_id = ? ORDER BY d.order_detail_id""",
+            (o["order_id"],)).fetchall()
+
+        products = []
+        for d in details:
+            chosen = conn.execute(
+                """SELECT op.option_id, op.option_name, op.option_type, op.group_name,
+                          op.extra_price, i.quantity
+                   FROM order_item_options i JOIN options op ON op.option_id = i.option_id
+                   WHERE i.order_detail_id = ? ORDER BY op.option_id""",
+                (d["order_detail_id"],)).fetchall()
+            products.append({
+                "id": d["product_id"],
+                "name": d["product_name"],
+                "quantity": d["quantity"],
+                "unit_price": d["unit_price"],
+                "options": [{"id": c["option_id"], "group": c["group_name"], "type": c["option_type"],
+                             "name": c["option_name"], "quantity": c["quantity"],
+                             "extra_price": c["extra_price"]} for c in chosen],
+            })
+
+        ready = ready_times.get(o["order_id"])
+        result.append({
+            "order_id": o["order_id"],
+            "status": o["status"],
+            "total": o["total"],
+            "notes": o["notes"],
+            "created_at": o["created_at"],
+            "making_time": o["making_time"],
+            "queue_time": ready[1] if ready else None,
+            "ready_at": ready[0].isoformat(timespec="seconds") if ready else None,
+            "skip_queue": bool(o["skip_queue"]),
+            "products": products,
+        })
+    conn.close()
+    return {"balance": user["balance"], "orders": result}

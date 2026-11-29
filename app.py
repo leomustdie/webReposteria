@@ -218,6 +218,18 @@ def api_orders():
         return jsonify(success=False, message=e.message), e.status
     return jsonify(success=True, message="Pedido recibido", **result), 201
 
+@app.route('/api/orders', methods=['GET'])
+def api_user_orders():
+    """GET /api/orders?username=ana -> balance + every order of that user, newest first."""
+    username = request.args.get('username', '').strip()
+    if not username:
+        return jsonify(success=False, message="Falta el usuario"), 400
+
+    result = database.get_user_orders(username)
+    if result is None:
+        return jsonify(success=False, message="Usuario no encontrado"), 404
+    return jsonify(success=True, username=username, **result)
+
 if __name__ == '__main__':
     print("Servidor corriendo en: http://127.0.0.1:5000/home")
     app.run(host='0.0.0.0', port=5000, debug=True)
