@@ -1,6 +1,6 @@
 <article class="producto{% if not product.status %} inactivo{% endif %}" data-product-id="{{ product.product_id }}">
   {% if product.photo %}
-  <img class="producto-foto" src="{{ url_for('static', filename=product.photo) }}" alt="">
+  <img class="producto-foto" src="{{ url_for('photo', filename=product.photo) }}" alt="">
   {% else %}
   <div class="producto-foto sin-foto" aria-hidden="true">
     <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor"

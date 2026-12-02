@@ -1,11 +1,24 @@
 import math
 import os
+import shutil
 import sqlite3
+import tempfile
 from datetime import datetime, timedelta
 
 from werkzeug.security import generate_password_hash, check_password_hash
 
-DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cafeteria.db")
+BUNDLED_DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cafeteria.db")
+
+# Vercel's project folder is read-only: only /tmp can be written to. There we
+# copy the bundled database to /tmp and work on that copy. /tmp is wiped when the
+# server instance shuts down, so changes there do NOT last.
+ON_VERCEL = bool(os.environ.get("VERCEL"))
+if ON_VERCEL:
+    DB_PATH = os.path.join(tempfile.gettempdir(), "cafeteria.db")
+    if not os.path.exists(DB_PATH) and os.path.exists(BUNDLED_DB_PATH):
+        shutil.copyfile(BUNDLED_DB_PATH, DB_PATH)
+else:
+    DB_PATH = BUNDLED_DB_PATH
 
 STARTING_BALANCE = 250
 

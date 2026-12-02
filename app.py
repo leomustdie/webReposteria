@@ -1,19 +1,36 @@
 import os
 import re
+import tempfile
 import uuid
 from datetime import datetime
 
-from flask import Flask, render_template, request, redirect, url_for, session, abort, jsonify, flash
+from flask import Flask, render_template, request, redirect, url_for, session, abort, jsonify, flash, send_from_directory
 from werkzeug.utils import secure_filename
 
 import database
 
 app = Flask(__name__)
-app.secret_key = 'unicorniovoladordetrescabezasconunperromontado'
+# On Vercel set SECRET_KEY in Project Settings -> Environment Variables
+app.secret_key = os.environ.get('SECRET_KEY', 'unicorniovoladordetrescabezasconunperromontado')
 
 database.init_db()
 
 PHOTO_EXTENSIONS = {'.png', '.jpg', '.jpeg', '.gif', '.webp'}
+
+# Where uploaded product photos are saved. On Vercel only /tmp is writable
+# (and it's temporary); locally they go to static/ like before.
+UPLOAD_FOLDER = os.path.join(tempfile.gettempdir(), 'uploads') if database.ON_VERCEL else app.static_folder
+
+@app.route('/photos/<path:filename>')
+def photo(filename):
+    """Serves a product photo: an uploaded one first, then one shipped in static/."""
+    if os.path.isfile(os.path.join(UPLOAD_FOLDER, filename)):
+        return send_from_directory(UPLOAD_FOLDER, filename)
+    return send_from_directory(app.static_folder, filename)
+
+@app.route('/')
+def index():
+    return redirect(url_for('home'))
 
 BD_Empleados = {
     "derek": {"password": "contraseña"},
@@ -124,9 +141,9 @@ def dashboard_add_product():
         abort(400)
 
     if photo:
-        folder = os.path.join(app.static_folder, 'products')
+        folder = os.path.join(UPLOAD_FOLDER, 'products')
         os.makedirs(folder, exist_ok=True)
-        photo_file.save(os.path.join(app.static_folder, photo))
+        photo_file.save(os.path.join(UPLOAD_FOLDER, photo))
 
     flash("Producto agregado correctamente")
     return redirect(url_for('dashboard') + '#productos')
@@ -138,7 +155,7 @@ def api_products():
     products = database.get_active_products()
     for p in products:
         if p['photo']:
-            p['photo'] = url_for('static', filename=p['photo'], _external=True)
+            p['photo'] = url_for('photo', filename=p['photo'], _external=True)
     return jsonify({"products": products})
 
 def valid_matricula(matricula):
