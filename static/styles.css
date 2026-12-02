@@ -222,9 +222,29 @@ h1 {
    Home
    --------------------------------------------------------------------- */
 
+/* Two full-screen steps. The page itself doesn't scroll: .pasos does, and it
+   always stops on a whole step, so one scroll (wheel, swipe or key) moves
+   from the welcome to the QR code and back. */
 .pagina-home {
+    height: 100vh;
+    height: 100svh;
+    overflow: hidden;
+}
+
+.pasos {
+    height: 100%;
+    overflow-y: auto;
+    scroll-snap-type: y mandatory;
+    scroll-behavior: smooth;
+}
+
+.paso {
+    height: 100vh;
+    height: 100svh;
     display: grid;
     grid-template-rows: 1fr auto;
+    scroll-snap-align: start;
+    scroll-snap-stop: always;   /* a fast scroll can't skip a step */
 }
 
 .pagina-home main {
@@ -240,7 +260,73 @@ h1 {
 .pagina-home footer {
     display: flex;
     justify-content: flex-end;
+    align-items: center;
+    gap: 12px;
     padding: 0 26px 23px;
+}
+
+/* "Nuestra app ⌄" / "⌃ Volver al inicio": the way to the other step */
+.siguiente-paso {
+    margin-right: auto;   /* left side; "Acceso al personal" stays on the right */
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 9px;
+    color: var(--acento);
+    font-size: 12px;
+    font-weight: bold;
+    letter-spacing: 2px;
+    text-transform: uppercase;
+    text-decoration: none;
+    border-radius: 5px;
+    transition: background .2s;
+}
+
+.siguiente-paso:hover {
+    background: var(--crema);
+}
+
+.siguiente-paso:focus-visible {
+    outline: 2px solid var(--acento);
+}
+
+.titulo-qr {
+    font: normal clamp(32px, 5vw, 48px)/1.1 var(--fuente-titulos);
+    margin: 15px 0 18px;
+}
+
+/* QR on a card like the rest of the site. The image is black on white:
+   multiply turns its white into the card color, and the overlay (lighten)
+   turns its black into the text brown, so it matches the palette and
+   keeps enough contrast to scan. */
+.qr-marco {
+    position: relative;
+    isolation: isolate;
+    width: min(62vw, 46vh, 300px);
+    aspect-ratio: 1;
+    margin: 0 auto 22px;
+    padding: 14px;
+    background: var(--tarjeta);
+    border: 1px solid var(--borde);
+    border-radius: var(--radio-tarjeta);
+    box-shadow: var(--sombra-tarjeta);
+}
+
+.qr-marco img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    mix-blend-mode: multiply;
+}
+
+.qr-marco::after {
+    content: "";
+    position: absolute;
+    inset: 14px;
+    background: var(--texto);
+    mix-blend-mode: lighten;
+    pointer-events: none;
 }
 
 .personal {
