@@ -201,6 +201,18 @@ h1 {
     background: var(--boton-secundario-hover);
 }
 
+/* Third kind of button: accent outline (e.g. "Mover al frente") */
+.btn-contorno {
+    color: var(--acento);
+    background: transparent;
+    box-shadow: inset 0 0 0 2px var(--acento);
+}
+
+.btn-contorno:hover {
+    color: #ffffff;
+    background: var(--acento);
+}
+
 .btn:disabled {
     opacity: .6;
     cursor: default;
@@ -533,14 +545,32 @@ h1 {
 
 .orden-botones {
     display: flex;
-    gap: 10px;
+    gap: 8px;
     margin-top: 18px;
 }
 
 .orden-botones .btn {
     flex: 1;
-    padding: 10px;
-    font-size: 14px;
+    padding: 10px 8px;
+    font-size: 13px;
+    line-height: 1.2;   /* "Mover al frente" may take two lines on a narrow card */
+}
+
+.orden-botones .btn-contorno {
+    flex: 1.4;          /* longest label: a bit wider so it doesn't break into three lines */
+    padding-inline: 6px;
+}
+
+/* Tag on orders that were moved to the front of the line */
+.orden-frente {
+    display: inline-block;
+    margin: -6px 0 14px;
+    padding: 3px 10px;
+    color: #ffffff;
+    font-size: 12px;
+    font-weight: bold;
+    background: var(--acento);
+    border-radius: 999px;
 }
 
 /* ---------- Productos: lista vertical ---------- */

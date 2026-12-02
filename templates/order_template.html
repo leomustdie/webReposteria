@@ -1,5 +1,6 @@
 <article class="orden" data-order-id="{{ order.order_id }}">
   <h3>Orden de @{{ order.username }}</h3>
+  {% if order.skip_queue %}<span class="orden-frente">Al frente</span>{% endif %}
 
   <ul class="orden-productos">
     {% for item in order.products %}
@@ -15,6 +16,9 @@
   {% endif %}
 
   <div class="orden-botones">
+    {% if not order.skip_queue %}
+    <button type="button" class="btn btn-contorno" data-accion="frente">Mover al frente</button>
+    {% endif %}
     <button type="button" class="btn btn-secundario" data-accion="descartado">Descartar</button>
     <button type="button" class="btn" data-accion="realizado">Realizado</button>
   </div>

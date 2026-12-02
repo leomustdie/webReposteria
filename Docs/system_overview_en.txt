@@ -1,0 +1,196 @@
+MOKA & CAKE - HOW THE SYSTEM WORKS
+==================================
+
+Three parts:
+- Server (webReposteria): one Flask program and one SQLite database.
+- Employee web dashboard: pages served by that same program.
+- Customer Android app (moka-and-cake): talks to the server through JSON
+  routes under /api/...
+
+Prices, balances and pickup times are always decided by the server; the app
+only displays them.
+
+
+0. SETUP (BEFORE ANYONE USES IT)
+--------------------------------
+- app.py: starts Flask and holds every route. On import it calls
+  database.init_db(). It also holds the employee logins (BD_Empleados) and the
+  secret key that signs dashboard sessions.
+- database.py: all the SQL lives here. init_db() creates the tables and fills in
+  categories and options the first time. It also adds missing columns to older
+  databases. The tables are:
+    - users, category, product, options
+    - product_options: which options each product offers
+    - orders, order_details (one row per product in an order) and
+      order_item_options (the options chosen for each product)
+- cafeteria.db: the database file. Deleting it means init_db() builds a fresh,
+  empty one.
+- requirements.txt, vercel.json, .vercelignore: for running it online on Vercel.
+  There the database is copied to /tmp, and changes are lost when the server
+  restarts.
+- Docs/: the database diagram (PDF/PNG) and these notes.
+- App side:
+    - AndroidManifest.xml lists every screen and allows plain http.
+    - Api.kt has the server address in BASE_URL: 10.0.2.2:5000 from the
+      emulator, the PC's IP from a real phone.
+
+
+1. EMPLOYEE PREPARES THE MENU (WEB)
+-----------------------------------
+1. "/" redirects to "/home" (home.html), and from there to "/login"
+   (login.html). app.py checks the employee against BD_Empleados and saves them
+   in the Flask session.
+2. "/dashboard" shows dashboard.html, which includes three tabs:
+    - orders_panel.html, which repeats order_template.html once per pending
+      order
+    - products_panel.html, which repeats product_template.html once per product
+    - add_product_panel.html
+3. notification.html shows the bottom-right pop-up messages (Flask's flash()),
+   for example "Producto agregado". Its image is static/icon_placeholder.png.
+4. Adding a product: the form posts to /dashboard/products. app.py checks the
+   fields and calls database.add_product(), then saves the photo to
+   static/products/ (or /tmp on Vercel).
+5. Turning a product on or off: the switch in the Productos tab sends
+   /dashboard/products/<id>/status, which calls set_product_status(). Products
+   that are off disappear from the app's menu.
+6. static/dashboard.js handles:
+    - switching tabs
+    - reloading the Pedidos tab every 15 seconds through /dashboard/panel/orders
+    - the order buttons and the product switch
+7. static/styles.css is the whole web design; the app copies its colors.
+   static/logo.svg is the logo.
+
+
+2. CUSTOMER OPENS THE APP
+-------------------------
+1. SplashLoadingScreen.kt (layout splash_loading_screen.xml) reads
+   isUserLoggedIn from the saved session. After 1.5 seconds it opens the menu or
+   the login screen.
+2. Signing up: SignIn.kt (sign_in_screen.xml) sends POST /api/register. app.py
+   checks the matricula is 6 digits with a valid year, then create_user() saves
+   the password scrambled and gives 250 pts.
+3. Logging in: Login.kt (login_screen.xml) sends POST /api/login, and
+   check_user() checks the password.
+4. Session.kt saves the logged-in state, the username and the last known balance
+   on the phone. It also holds the helpers every screen shares:
+    - bindHeader(): the green header (header.xml). Tapping the logo goes to the
+      menu; tapping the profile button opens the profile.
+    - goToMenu(), logOut(), loadPhoto()
+    - setUpProfileSubScreen(): the back-arrow title bar (title_bar.xml)
+
+
+3. MENU
+-------
+1. StartMenu.kt (start_menu_screen.xml):
+    - every 10 seconds while it's on screen, calls GET /api/products, which gets
+      active products with their option groups and photo URLs through
+      get_active_products()
+    - once when it opens, calls refreshUser() from User.kt, which updates the
+      balance in the header
+2. product.kt holds the shapes of that JSON (Product, OptionGroup, Choice).
+3. ProductAdapter.kt draws each row (item_container.xml) and only redraws rows
+   that changed.
+4. Photos come from the /photos/<file> route. While a photo is loading or
+   missing, the app shows a gray square (ph_photo.xml).
+5. The cart button (ic_cart, bg_cart_button) appears when the cart has items.
+
+
+4. CHOOSING OPTIONS
+-------------------
+- ProductDetail.kt (product_detail_screen.xml) shows the product's photo, name
+  and description, then builds the options from the JSON. Each option group gets
+  a heading (option_header.xml) and rows by type:
+    - single: option_single.xml, only one can be chosen
+    - multi: option_multi.xml
+    - quantity: option_stepper.xml, with - and + buttons and at most 5 of each
+- The total updates live.
+- "Agregar" adds a line to Cart.kt. The cart only lives in memory: one "Agregar"
+  is one line, and it computes the total and the estimated time.
+
+
+5. PLACING THE ORDER
+--------------------
+1. ShoppingCart.kt (shopping_cart_screen.xml) lists the lines with
+   CartAdapter.kt. Tapping a line removes it.
+2. "Realizar pedido" sends Cart.toOrder(), which contains only ids and
+   quantities, to POST /api/orders.
+3. On the server, read_order() checks the request's shape. Then create_order():
+    - locks the database
+    - recalculates every price from the database
+    - checks the options are valid and the balance is enough
+    - saves the order as "pendiente", with created_at and making_time (each
+      product's making time x quantity)
+    - takes the points from the balance
+4. If it works: the "Pedido realizado" pop-up appears over the blurred cart,
+   with the checkmark (ic_check_circle).
+5. If it fails or takes more than 10 seconds: a message, the cart is emptied,
+   and it goes back to the menu.
+
+
+6. EMPLOYEE HANDLES IT (WEB)
+----------------------------
+The order appears in Pedidos within 15 seconds. get_pending_orders() lists
+orders moved to the front first, then the rest by id. Its three buttons:
+- Mover al frente: /dashboard/orders/<id>/skip, which calls skip_queue(). The
+  order gets the "Al frente" tag.
+- Descartar: /dashboard/orders/<id>/status, which calls set_order_status() with
+  "descartado". The points go back to the user.
+- Realizado: /dashboard/orders/<id>/status, which calls set_order_status() with
+  "realizado".
+
+
+7. CUSTOMER CHECKS THE ORDER
+----------------------------
+1. Profile.kt (profile_screen.xml) calls GET /api/orders when it opens and every
+   30 seconds. get_user_orders() returns:
+    - the balance and the matricula
+    - every order with its products
+    - for pending orders, the queue time and ready_at
+2. _ready_times() works out ready_at. It assumes one worker making orders in id
+   order, so only the time left on earlier orders counts. A moved order is ready
+   at its own time plus its making time, but it still adds to the wait of orders
+   placed after it.
+3. User.kt holds the shapes of that JSON. It also sorts the orders: pending
+   first by smallest id, then the rest by biggest id. It formats the hour, and
+   if the user no longer exists it logs out.
+4. Each order is drawn with item_order.xml.
+
+
+8. ACCOUNT SCREENS
+------------------
+- Settings.kt (settings_screen.xml) sends POST /api/profile. update_profile()
+  checks the current password, then changes the matricula (moving the user's
+  orders with it) and/or the password. The username can't be changed.
+- AddBalance.kt (add_balance_screen.xml) sends POST /api/balance. add_balance()
+  adds 1 to 1000 pts.
+- Both go back to the profile when the save works.
+
+
+LOOK AND RESOURCES (APP)
+------------------------
+- values/colors.xml: the web's color palette.
+- values/themes.xml: the styles for text, buttons, inputs, checkboxes, cards
+  and profile rows.
+- values/strings.xml: all the app's text.
+- color/: button and stepper colors for the enabled and disabled states.
+- Drawables:
+    - backgrounds and touch effects: bg_*, ripple_*, stepper_bg
+    - icons: ic_profile, ic_back, ic_chevron, ic_cart, ic_check_circle
+    - logo.png
+    - the launcher icon files
+- Leftover Android Studio files you don't need to touch:
+  xml/backup_rules.xml, xml/data_extraction_rules.xml and keepRules/rules.keep.
+- Unused files: logo_placeholder.png in both projects.
+
+
+KNOWN BUGS (LEFT UNFIXED ON PURPOSE)
+------------------------------------
+- No limit on the quantity of a product per order. With a free product (price
+  0), a huge quantity makes GET /api/orders fail for every user.
+- Free, unlimited top-ups let one big order push everyone's pickup time back by
+  days.
+- In the app, a failed order empties the whole cart.
+- In the app, the 10-second timeout message says the order was cancelled, but
+  the server may have placed it.
+- The API trusts whatever username it receives (no login token), and the app
+  has no log-out button.

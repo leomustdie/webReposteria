@@ -1,0 +1,208 @@
+MOKA & CAKE - CÓMO FUNCIONA EL SISTEMA
+=====================================
+
+Tres partes:
+- Servidor (webReposteria): un programa en Flask y una base de datos SQLite.
+- Panel web del personal: páginas que sirve ese mismo programa.
+- App Android para clientes (moka-and-cake): se comunica con el servidor por
+  rutas JSON que empiezan con /api/...
+
+Los precios, los saldos y las horas de entrega siempre los decide el servidor;
+la app solo los muestra.
+
+
+0. PREPARACIÓN (ANTES DE QUE ALGUIEN LO USE)
+--------------------------------------------
+- app.py: arranca Flask y contiene todas las rutas. Al cargarse llama a
+  database.init_db(). También guarda los accesos de los empleados (BD_Empleados)
+  y la clave secreta que firma las sesiones del panel.
+- database.py: aquí está todo el SQL. init_db() crea las tablas y llena las
+  categorías y opciones la primera vez. También agrega las columnas que les
+  falten a bases de datos más viejas. Las tablas son:
+    - users, category, product, options
+    - product_options: qué opciones ofrece cada producto
+    - orders, order_details (una fila por producto de una orden) y
+      order_item_options (las opciones elegidas para cada producto)
+- cafeteria.db: el archivo de la base de datos. Si se borra, init_db() crea uno
+  nuevo y vacío.
+- requirements.txt, vercel.json, .vercelignore: para publicarlo en línea en
+  Vercel. Ahí la base de datos se copia a /tmp, y los cambios se pierden cuando
+  el servidor se reinicia.
+- Docs/: el diagrama de la base de datos (PDF/PNG) y estas notas.
+- Del lado de la app:
+    - AndroidManifest.xml enumera todas las pantallas y permite http sin
+      cifrar.
+    - Api.kt tiene la dirección del servidor en BASE_URL: 10.0.2.2:5000 desde
+      el emulador, la IP de la PC desde un teléfono real.
+
+
+1. EL EMPLEADO PREPARA EL MENÚ (WEB)
+------------------------------------
+1. "/" redirige a "/home" (home.html), y de ahí a "/login" (login.html). app.py
+   revisa al empleado contra BD_Empleados y lo guarda en la sesión de Flask.
+2. "/dashboard" muestra dashboard.html, que incluye tres pestañas:
+    - orders_panel.html, que repite order_template.html una vez por cada orden
+      pendiente
+    - products_panel.html, que repite product_template.html una vez por cada
+      producto
+    - add_product_panel.html
+3. notification.html muestra los avisos de abajo a la derecha (flash() de
+   Flask), por ejemplo "Producto agregado". Su imagen es
+   static/icon_placeholder.png.
+4. Agregar un producto: el formulario se envía a /dashboard/products. app.py
+   revisa los campos y llama a database.add_product(), y después guarda la foto
+   en static/products/ (o en /tmp en Vercel).
+5. Activar o desactivar un producto: el interruptor de la pestaña Productos
+   envía /dashboard/products/<id>/status, que llama a set_product_status(). Los
+   productos desactivados desaparecen del menú de la app.
+6. static/dashboard.js se encarga de:
+    - cambiar de pestaña
+    - recargar la pestaña Pedidos cada 15 segundos con /dashboard/panel/orders
+    - los botones de las órdenes y el interruptor de los productos
+7. static/styles.css es todo el diseño de la web; la app copia sus colores.
+   static/logo.svg es el logo.
+
+
+2. EL CLIENTE ABRE LA APP
+-------------------------
+1. SplashLoadingScreen.kt (layout splash_loading_screen.xml) lee isUserLoggedIn
+   de la sesión guardada. Después de 1.5 segundos abre el menú o la pantalla de
+   inicio de sesión.
+2. Registro: SignIn.kt (sign_in_screen.xml) envía POST /api/register. app.py
+   revisa que la matrícula tenga 6 dígitos y un año válido, y luego
+   create_user() guarda la contraseña cifrada y le da 250 pts.
+3. Inicio de sesión: Login.kt (login_screen.xml) envía POST /api/login, y
+   check_user() revisa la contraseña.
+4. Session.kt guarda en el teléfono si hay sesión iniciada, el nombre de usuario
+   y el último saldo conocido. También tiene las funciones que comparten todas
+   las pantallas:
+    - bindHeader(): el encabezado verde (header.xml). Tocar el logo lleva al
+      menú; tocar el botón de perfil abre el perfil.
+    - goToMenu(), logOut(), loadPhoto()
+    - setUpProfileSubScreen(): la barra de título con flecha para regresar
+      (title_bar.xml)
+
+
+3. MENÚ
+-------
+1. StartMenu.kt (start_menu_screen.xml):
+    - cada 10 segundos mientras está en pantalla, llama a GET /api/products,
+      que trae los productos activos con sus grupos de opciones y las URL de
+      sus fotos mediante get_active_products()
+    - una vez al abrirse, llama a refreshUser() de User.kt, que actualiza el
+      saldo del encabezado
+2. product.kt define la forma de ese JSON (Product, OptionGroup, Choice).
+3. ProductAdapter.kt dibuja cada fila (item_container.xml) y solo vuelve a
+   dibujar las filas que cambiaron.
+4. Las fotos vienen de la ruta /photos/<archivo>. Mientras una foto carga o si
+   no tiene, la app muestra un cuadro gris (ph_photo.xml).
+5. El botón del carrito (ic_cart, bg_cart_button) aparece cuando el carrito
+   tiene artículos.
+
+
+4. ELEGIR OPCIONES
+------------------
+- ProductDetail.kt (product_detail_screen.xml) muestra la foto, el nombre y la
+  descripción del producto, y luego arma las opciones a partir del JSON. Cada
+  grupo de opciones lleva un título (option_header.xml) y filas según su tipo:
+    - single: option_single.xml, solo se puede elegir una
+    - multi: option_multi.xml
+    - quantity: option_stepper.xml, con botones - y + y máximo 5 de cada una
+- El total se actualiza al momento.
+- "Agregar" añade una línea a Cart.kt. El carrito solo vive en memoria: cada
+  "Agregar" es una línea, y calcula el total y el tiempo estimado.
+
+
+5. HACER EL PEDIDO
+------------------
+1. ShoppingCart.kt (shopping_cart_screen.xml) muestra las líneas con
+   CartAdapter.kt. Tocar una línea la quita.
+2. "Realizar pedido" envía Cart.toOrder(), que solo contiene ids y cantidades,
+   a POST /api/orders.
+3. En el servidor, read_order() revisa la forma de la petición. Luego
+   create_order():
+    - bloquea la base de datos
+    - vuelve a calcular cada precio desde la base de datos
+    - revisa que las opciones sean válidas y que el saldo alcance
+    - guarda la orden como "pendiente", con created_at y making_time (el tiempo
+      de preparación de cada producto x su cantidad)
+    - descuenta los puntos del saldo
+4. Si funciona: aparece el aviso "Pedido realizado" sobre el carrito
+   difuminado, con la palomita (ic_check_circle).
+5. Si falla o tarda más de 10 segundos: un mensaje, el carrito se vacía y
+   regresa al menú.
+
+
+6. EL EMPLEADO LO ATIENDE (WEB)
+-------------------------------
+La orden aparece en Pedidos en menos de 15 segundos. get_pending_orders()
+muestra primero las órdenes movidas al frente y después las demás por id. Sus
+tres botones:
+- Mover al frente: /dashboard/orders/<id>/skip, que llama a skip_queue(). La
+  orden recibe la etiqueta "Al frente".
+- Descartar: /dashboard/orders/<id>/status, que llama a set_order_status() con
+  "descartado". Los puntos se le devuelven al usuario.
+- Realizado: /dashboard/orders/<id>/status, que llama a set_order_status() con
+  "realizado".
+
+
+7. EL CLIENTE REVISA SU ORDEN
+-----------------------------
+1. Profile.kt (profile_screen.xml) llama a GET /api/orders al abrirse y cada 30
+   segundos. get_user_orders() devuelve:
+    - el saldo y la matrícula
+    - todas las órdenes con sus productos
+    - para las órdenes pendientes, el tiempo de fila y ready_at (hora de
+      entrega)
+2. _ready_times() calcula ready_at. Supone un solo trabajador que prepara las
+   órdenes en orden de id, así que solo cuenta el tiempo que les falta a las
+   órdenes anteriores. Una orden movida al frente está lista a su hora más su
+   tiempo de preparación, pero su tiempo sí se suma a la espera de las órdenes
+   que llegaron después.
+3. User.kt define la forma de ese JSON. También ordena las órdenes: primero las
+   pendientes de menor a mayor id, luego las demás de mayor a menor id. Da
+   formato a la hora, y si el usuario ya no existe cierra la sesión.
+4. Cada orden se dibuja con item_order.xml.
+
+
+8. PANTALLAS DE LA CUENTA
+-------------------------
+- Settings.kt (settings_screen.xml) envía POST /api/profile. update_profile()
+  revisa la contraseña actual y luego cambia la matrícula (moviendo con ella
+  las órdenes del usuario) y/o la contraseña. El nombre de usuario no se puede
+  cambiar.
+- AddBalance.kt (add_balance_screen.xml) envía POST /api/balance. add_balance()
+  suma de 1 a 1000 pts.
+- Las dos regresan al perfil cuando se guarda bien.
+
+
+APARIENCIA Y RECURSOS (APP)
+---------------------------
+- values/colors.xml: la paleta de colores de la web.
+- values/themes.xml: los estilos de textos, botones, campos, casillas,
+  tarjetas y filas del perfil.
+- values/strings.xml: todos los textos de la app.
+- color/: colores de botones y del contador para los estados activo y
+  desactivado.
+- Drawables:
+    - fondos y efectos al tocar: bg_*, ripple_*, stepper_bg
+    - iconos: ic_profile, ic_back, ic_chevron, ic_cart, ic_check_circle
+    - logo.png
+    - los archivos del icono de la app
+- Archivos sobrantes de Android Studio que no hace falta tocar:
+  xml/backup_rules.xml, xml/data_extraction_rules.xml y keepRules/rules.keep.
+- Archivos sin uso: logo_placeholder.png en los dos proyectos.
+
+
+ERRORES CONOCIDOS (SE DEJARON SIN ARREGLAR A PROPÓSITO)
+-------------------------------------------------------
+- No hay límite en la cantidad de un producto por orden. Con un producto
+  gratis (precio 0), una cantidad enorme hace que GET /api/orders falle para
+  todos los usuarios.
+- Las recargas gratis e ilimitadas permiten que una orden grande retrase días
+  la hora de entrega de todos.
+- En la app, un pedido fallido vacía todo el carrito.
+- En la app, el mensaje de los 10 segundos dice que el pedido se canceló, pero
+  el servidor pudo haberlo registrado.
+- La API confía en cualquier nombre de usuario que recibe (no hay token de
+  sesión), y la app no tiene botón para cerrar sesión.

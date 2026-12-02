@@ -69,29 +69,36 @@
     if (!document.hidden && PANELES[activa]) refrescar(activa);
   });
 
-  // ---------- Órdenes: Descartar / Realizado ----------
+  // ---------- Órdenes: Mover al frente / Descartar / Realizado ----------
 
   document.addEventListener('click', async function (e) {
     const boton = e.target.closest('.orden [data-accion]');
     if (!boton) return;
 
     const orden = boton.closest('.orden');
-    const accion = boton.dataset.accion;   // "descartado" o "realizado"
+    const accion = boton.dataset.accion;   // "frente", "descartado" o "realizado"
     if (accion === 'descartado' &&
         !confirm('¿Descartar esta orden? Se devolverán los puntos al usuario.')) {
+      return;
+    }
+    if (accion === 'frente' &&
+        !confirm('¿Mover esta orden al frente de la fila? No se puede deshacer.')) {
       return;
     }
 
     const botonesOrden = orden.querySelectorAll('button');
     botonesOrden.forEach(function (b) { b.disabled = true; });
 
+    const base = '/dashboard/orders/' + orden.dataset.orderId;
     let guardado = false;
     try {
-      const r = await fetch('/dashboard/orders/' + orden.dataset.orderId + '/status', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: accion }),
-      });
+      const r = accion === 'frente'
+        ? await fetch(base + '/skip', { method: 'POST' })
+        : await fetch(base + '/status', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ status: accion }),
+          });
       if (r.status === 401) { irALogin(); return; }
       guardado = r.ok;
     } catch (err) {

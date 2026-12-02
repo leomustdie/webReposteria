@@ -268,6 +268,60 @@ def check_user(username, password):
     return row is not None and check_password_hash(row["password"], password)
 
 
+MAX_TOP_UP = 1000   # most points a user can add in one request
+
+
+def update_profile(username, current_password, matricula=None, new_password=None):
+    """Changes a user's matrícula and/or password (None = keep it).
+
+    Returns None on success, "password" if current_password is wrong (or the user
+    doesn't exist) or "matricula" if another account already has that matrícula.
+    The user's orders move to the new matrícula with it.
+    """
+    conn = get_connection()
+    try:
+        row = conn.execute("SELECT matricula, password FROM users WHERE username = ?",
+                           (username,)).fetchone()
+        if row is None or not check_password_hash(row["password"], current_password):
+            return "password"
+
+        if new_password:
+            conn.execute("UPDATE users SET password = ? WHERE username = ?",
+                         (generate_password_hash(new_password), username))
+
+        old = row["matricula"]
+        if matricula and matricula != old:
+            if conn.execute("SELECT 1 FROM users WHERE matricula = ?", (matricula,)).fetchone():
+                conn.rollback()
+                return "matricula"
+            # orders point at the matrícula: check the foreign keys at commit,
+            # once both tables have the new value
+            conn.execute("PRAGMA defer_foreign_keys = ON")
+            conn.execute("UPDATE users SET matricula = ? WHERE matricula = ?", (matricula, old))
+            conn.execute("UPDATE orders SET matricula = ? WHERE matricula = ?", (matricula, old))
+
+        conn.commit()
+        return None
+    except sqlite3.IntegrityError:
+        conn.rollback()
+        return "matricula"
+    finally:
+        conn.close()
+
+
+def add_balance(username, amount):
+    """Adds amount (1..MAX_TOP_UP) points. Returns the new balance, or None if the user doesn't exist."""
+    conn = get_connection()
+    cur = conn.execute("UPDATE users SET balance = balance + ? WHERE username = ?", (amount, username))
+    if cur.rowcount == 0:
+        conn.close()
+        return None
+    balance = conn.execute("SELECT balance FROM users WHERE username = ?", (username,)).fetchone()[0]
+    conn.commit()
+    conn.close()
+    return balance
+
+
 # ---------- Dashboard: products tab ----------
 
 def get_all_products():
@@ -395,16 +449,18 @@ def create_order(username, notes, items):
 
 
 def get_pending_orders():
-    """Pending orders for the Pedidos tab, lowest id first, ready for the template.
+    """Pending orders for the Pedidos tab, ready for the template.
 
+    Orders moved to the front ("Mover al frente") come first, then the rest;
+    each group lowest id first.
     The options of each product come as one line, e.g. "Tamaño: Chico, Sabor: Vainilla".
     """
     conn = get_connection()
     orders = conn.execute(
-        """SELECT o.order_id, u.username, o.notes, o.total
+        """SELECT o.order_id, u.username, o.notes, o.total, o.skip_queue
            FROM orders o JOIN users u ON u.matricula = o.matricula
            WHERE o.status = ?
-           ORDER BY o.order_id ASC""",
+           ORDER BY o.skip_queue DESC, o.order_id ASC""",
         (ORDER_PENDING,)).fetchall()
 
     result = []
@@ -441,6 +497,7 @@ def get_pending_orders():
             "username": o["username"],
             "notes": o["notes"],
             "total": o["total"],
+            "skip_queue": bool(o["skip_queue"]),
             "products": items,
         })
     conn.close()
@@ -513,11 +570,13 @@ def _ready_times(conn):
 def skip_queue(order_id):
     """Skip the line: the order's pickup time becomes created_at + its own making time.
 
-    Not used by any route yet. Returns False if the order doesn't exist or isn't pending.
+    Used by the dashboard's "Mover al frente" button.
+    Returns False if the order doesn't exist, isn't pending or was already moved.
     """
     conn = get_connection()
-    cur = conn.execute("UPDATE orders SET skip_queue = 1 WHERE order_id = ? AND status = ?",
-                       (order_id, ORDER_PENDING))
+    cur = conn.execute(
+        "UPDATE orders SET skip_queue = 1 WHERE order_id = ? AND status = ? AND skip_queue = 0",
+        (order_id, ORDER_PENDING))
     conn.commit()
     conn.close()
     return cur.rowcount > 0
@@ -584,4 +643,4 @@ def get_user_orders(username):
             "products": products,
         })
     conn.close()
-    return {"balance": user["balance"], "orders": result}
+    return {"matricula": user["matricula"], "balance": user["balance"], "orders": result}

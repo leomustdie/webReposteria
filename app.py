@@ -99,6 +99,15 @@ def dashboard_order_status(order_id):
         return jsonify(success=False), 409  # doesn't exist or was already handled
     return jsonify(success=True)
 
+@app.route('/dashboard/orders/<int:order_id>/skip', methods=['POST'])
+def dashboard_order_skip(order_id):
+    """"Mover al frente": the order skips the line (see database.skip_queue)."""
+    if 'usuario' not in session:
+        abort(401)
+    if not database.skip_queue(order_id):
+        return jsonify(success=False), 409  # doesn't exist, already handled or already moved
+    return jsonify(success=True)
+
 @app.route('/dashboard/products/<int:product_id>/status', methods=['POST'])
 def dashboard_product_status(product_id):
     if 'usuario' not in session:
@@ -246,6 +255,49 @@ def api_user_orders():
     if result is None:
         return jsonify(success=False, message="Usuario no encontrado"), 404
     return jsonify(success=True, username=username, **result)
+
+@app.route('/api/profile', methods=['POST'])
+def api_profile():
+    """Configuración: {"username", "current_password", "matricula"?, "new_password"?}.
+
+    Only the fields that are sent (and not empty) change. The username can't be changed.
+    """
+    data = request.get_json(silent=True) or {}
+    username = str(data.get('username', '')).strip()
+    current_password = str(data.get('current_password', ''))
+    matricula = str(data.get('matricula') or '').strip() or None
+    new_password = str(data.get('new_password') or '') or None
+
+    if not username or not current_password:
+        return jsonify(success=False, message="Escribe tu contraseña actual"), 400
+    if matricula is not None and not valid_matricula(matricula):
+        return jsonify(success=False, message="Matrícula inválida"), 400
+    if matricula is None and new_password is None:
+        return jsonify(success=False, message="No hay cambios que guardar"), 400
+
+    error = database.update_profile(username, current_password, matricula, new_password)
+    if error == "password":
+        return jsonify(success=False, message="Contraseña actual incorrecta"), 401
+    if error == "matricula":
+        return jsonify(success=False, message="Esta matrícula ya tiene una cuenta"), 409
+    return jsonify(success=True, message="Cambios guardados")
+
+@app.route('/api/balance', methods=['POST'])
+def api_balance():
+    """Añadir saldo: {"username", "amount"} -> new balance. 1 to 1000 points per request."""
+    data = request.get_json(silent=True) or {}
+    username = str(data.get('username', '')).strip()
+    amount = data.get('amount')
+
+    # bool is an int in Python: true would count as 1
+    if not isinstance(amount, int) or isinstance(amount, bool) or not 1 <= amount <= database.MAX_TOP_UP:
+        return jsonify(success=False,
+                       message=f"La cantidad debe ser de 1 a {database.MAX_TOP_UP} pts"), 400
+
+    balance = database.add_balance(username, amount)
+    if balance is None:
+        return jsonify(success=False, message="Usuario no encontrado"), 404
+    return jsonify(success=True, message=f"Se añadieron {amount} pts", balance=balance)
 
 if __name__ == '__main__':
     print("Servidor corriendo en: http://127.0.0.1:5000/home")
